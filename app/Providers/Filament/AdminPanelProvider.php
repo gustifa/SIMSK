@@ -13,7 +13,6 @@ use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
 use Filament\View\PanelsRenderHook;
-use Filament\Widgets\AccountWidget;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
@@ -45,11 +44,14 @@ class AdminPanelProvider extends PanelProvider
             ->maxContentWidth('full')
             ->navigationGroups([
                 NavigationGroup::make('Akademik & Kesiswaan')
-                    ->icon('heroicon-o-academic-cap'),
+                    ->icon('heroicon-o-academic-cap')
+                    ->collapsed(),
                 NavigationGroup::make('Sarpras & Bengkel')
-                    ->icon('heroicon-o-wrench-screwdriver'),
+                    ->icon('heroicon-o-wrench-screwdriver')
+                    ->collapsed(),
                 NavigationGroup::make('Bimbingan Konseling')
-                    ->icon('heroicon-o-shield-exclamation'),
+                    ->icon('heroicon-o-shield-exclamation')
+                    ->collapsed(),
                 NavigationGroup::make('Pengaturan')
                     ->icon('heroicon-o-cog-6-tooth')
                     ->collapsed(),
@@ -75,6 +77,33 @@ class AdminPanelProvider extends PanelProvider
                             border-radius: 1rem !important;
                             box-shadow: 0 4px 20px -2px rgb(0 0 0 / 0.05) !important;
                         }
+                        /* Cegah tabel terpotong di desktop & rapikan scroll horizontal */
+                        .fi-main,
+                        .fi-page,
+                        .fi-ta {
+                            min-width: 0 !important;
+                            max-width: 100% !important;
+                        }
+                        .fi-ta-ctn,
+                        .fi-ta-content {
+                            max-width: 100% !important;
+                            overflow-x: auto !important;
+                            overflow-y: visible !important;
+                            -webkit-overflow-scrolling: touch;
+                        }
+                        .fi-ta-table th,
+                        .fi-ta-table td {
+                            white-space: nowrap;
+                        }
+                        .fi-ta-table td.fi-ta-cell-wrap .fi-ta-text-item,
+                        .fi-ta-cell .fi-ta-text-item-wrap {
+                            white-space: normal !important;
+                            word-break: break-word;
+                        }
+                        .fi-ta-record-actions,
+                        .fi-dropdown-panel {
+                            overflow: visible !important;
+                        }
                         /* Sembunyikan toast bawaan Filament agar digantikan SweetAlert2 */
                         .fi-no {
                             display: none !important;
@@ -89,7 +118,7 @@ class AdminPanelProvider extends PanelProvider
                             max-width: 20px !important;
                             max-height: 20px !important;
                         }
-                        /* Muncul otomatis hanya di Smartphone (< 768px) */
+                        /* Muncul otomatis hanya di Smartphone (< 768px): Tabel -> Card Rapat */
                         @media (max-width: 768px) {
                             .fi-main {
                                 padding-bottom: 5.5rem !important;
@@ -97,6 +126,73 @@ class AdminPanelProvider extends PanelProvider
                             .fi-btn {
                                 min-height: 2.75rem;
                                 border-radius: 0.75rem !important;
+                            }
+                            .fi-page,
+                            .fi-page > div,
+                            .fi-ta,
+                            .fi-ta > div,
+                            .fi-ta-ctn,
+                            .fi-ta-content {
+                                min-width: 0 !important;
+                                max-width: 100% !important;
+                                width: 100% !important;
+                                overflow-x: visible !important;
+                            }
+                            .fi-ta-table {
+                                width: 100% !important;
+                                min-width: 0 !important;
+                                display: block !important;
+                            }
+                            .fi-ta-table thead {
+                                display: none !important;
+                            }
+                            .fi-ta-table tbody {
+                                display: grid !important;
+                                grid-template-columns: 1fr !important;
+                                gap: 0.55rem !important;
+                                padding: 0.45rem !important;
+                            }
+                            .fi-ta-table tbody tr {
+                                display: flex !important;
+                                flex-wrap: wrap !important;
+                                align-items: center !important;
+                                gap: 0.35rem 0.55rem !important;
+                                padding: 0.72rem 0.85rem !important;
+                                border: 1px solid #e2e8f0 !important;
+                                border-radius: 0.85rem !important;
+                                background: #ffffff !important;
+                                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04) !important;
+                            }
+                            .dark .fi-ta-table tbody tr {
+                                background: #18181b !important;
+                                border-color: #27272a !important;
+                            }
+                            .fi-ta-table tbody td:empty {
+                                display: none !important;
+                            }
+                            .fi-ta-table tbody td {
+                                display: inline-flex !important;
+                                align-items: center !important;
+                                width: auto !important;
+                                min-height: 0 !important;
+                                padding: 0 !important;
+                                border: none !important;
+                                white-space: normal !important;
+                            }
+                            .fi-ta-table tbody td.fi-ta-selection-cell {
+                                order: -2;
+                                margin-right: 0.15rem;
+                            }
+                            .fi-ta-table tbody td.fi-ta-actions-cell {
+                                order: 99;
+                                flex-basis: 100% !important;
+                                justify-content: flex-end !important;
+                                margin-top: 0.3rem !important;
+                                padding-top: 0.42rem !important;
+                                border-top: 1px dashed #e2e8f0 !important;
+                            }
+                            .dark .fi-ta-table tbody td.fi-ta-actions-cell {
+                                border-top-color: #27272a !important;
                             }
                             .sims-bottom-nav {
                                 display: flex !important;
@@ -161,6 +257,23 @@ class AdminPanelProvider extends PanelProvider
                                         }
                                     });
                                 }, 120);
+                            });
+                        });
+
+                        // Mode accordion: saat satu grup sidebar dibuka, grup lain yang tidak aktif ditutup
+                        document.addEventListener('click', (e) => {
+                            const btn = e.target.closest('.fi-sidebar-group-btn');
+                            if (!btn) return;
+
+                            const currentGroup = btn.closest('.fi-sidebar-group');
+                            if (!currentGroup) return;
+
+                            document.querySelectorAll('.fi-sidebar-group').forEach((group) => {
+                                if (group === currentGroup) return;
+                                if (group.querySelector('.fi-sidebar-item-active')) return;
+
+                                const toggle = group.querySelector('.fi-sidebar-group-btn[aria-expanded="true"]');
+                                if (toggle) toggle.click();
                             });
                         });
                     </script>

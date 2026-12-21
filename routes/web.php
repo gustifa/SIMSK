@@ -3,6 +3,7 @@
 use App\Http\Controllers\StudentAuthController;
 use App\Http\Controllers\StudentPortalController;
 use App\Http\Controllers\KioskAttendanceController;
+use App\Http\Controllers\StudentCardPdfController;
 use Illuminate\Support\Facades\Route;
 
 // Arahkan halaman utama langsung ke Portal atau Login Siswa
@@ -39,3 +40,10 @@ Route::middleware(['auth', 'role:admin|piket'])->prefix('kiosk')->group(function
     Route::get('/', [KioskAttendanceController::class, 'index'])->name('kiosk.index');
     Route::post('/scan', [KioskAttendanceController::class, 'scan'])->name('kiosk.scan');
 });
+
+Route::middleware(['auth'])
+    ->prefix('admin/students/cards')
+    ->name('admin.students.cards.')
+    ->group(function () {
+        Route::get('/pdf', [StudentCardPdfController::class, 'download'])->name('pdf');
+    });

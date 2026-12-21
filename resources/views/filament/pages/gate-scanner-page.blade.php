@@ -20,10 +20,13 @@
             align-items: center;
             justify-content: center;
         }
-        .gate-cam-box video {
+        .gate-cam-box video,
+        .gate-cam-box img.cctv-stream {
             width: 100%;
             height: 100%;
             object-fit: cover;
+        }
+        .gate-cam-box video.mirrored {
             transform: scaleX(-1);
         }
         .gate-overlay-canvas {
@@ -40,19 +43,20 @@
             left: 0.75rem;
             right: 0.75rem;
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
             align-items: center;
-            gap: 0.5rem;
+            gap: 0.4rem;
             z-index: 8;
             pointer-events: none;
         }
         .gate-pill {
-            background: rgba(15, 23, 42, 0.78);
+            background: rgba(15, 23, 42, 0.82);
             backdrop-filter: blur(6px);
             color: #f8fafc;
-            font-size: 0.72rem;
+            font-size: 0.7rem;
             font-weight: 700;
-            padding: 0.35rem 0.75rem;
+            padding: 0.32rem 0.7rem;
             border-radius: 9999px;
             border: 1px solid rgba(255, 255, 255, 0.16);
         }
@@ -67,8 +71,36 @@
             padding: 1.5rem;
             text-align: center;
             color: #cbd5e1;
-            background: rgba(15, 23, 42, 0.88);
+            background: rgba(15, 23, 42, 0.9);
             z-index: 10;
+        }
+        .gate-toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            background: #f1f5f9;
+            padding: 0.6rem 0.8rem;
+            border-radius: 0.75rem;
+            border: 1px solid #cbd5e1;
+        }
+        .dark .gate-toolbar {
+            background: #18181b;
+            border-color: #27272a;
+        }
+        .gate-select {
+            flex: 1;
+            min-width: 170px;
+            padding: 0.45rem 0.65rem;
+            border-radius: 0.5rem;
+            border: 1px solid #94a3b8;
+            font-size: 0.78rem;
+            font-weight: 600;
+        }
+        .dark .gate-select {
+            background: #09090b;
+            color: #f8fafc;
+            border-color: #3f3f46;
         }
         .gate-input {
             width: 100%;
@@ -109,11 +141,19 @@
         streamReady: false,
         modelsLoaded: false,
         autoFaceMode: true,
+        autoQrMode: true,
         soundEnabled: true,
+        mirrorVideo: true,
         isProcessing: false,
+        sourceMode: 'device', // 'device' | 'phone_back' | 'cctv_url'
+        videoDevices: [],
+        selectedDeviceId: '',
+        cctvUrl: localStorage.getItem('simsmk_cctv_url') || '',
         camStatus: 'Menginisialisasi kamera...',
         aiStatus: 'Memuat AI Wajah Lokal...',
+        qrStatus: 'QR/Barcode: Cek...',
         faceMatcher: null,
+        barcodeDetector: null,
         cooldowns: {},
         scanTimer: null,
 
@@ -147,17 +187,70 @@
         },
 
         async initSystem() {
+            this.initBarcodeDetector();
             await this.initCamera();
+            await this.loadCameras();
             await this.initFaceModels();
             this.$refs.codeInput?.focus();
         },
 
-        async initCamera() {
+        initBarcodeDetector() {
+            if ('BarcodeDetector' in window) {
+                try {
+                    this.barcodeDetector = new window.BarcodeDetector({
+                        formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'ean_8']
+                    });
+                    this.qrStatus = 'QR/Barcode Cam: Aktif';
+                } catch (e) {
+                    this.barcodeDetector = null;
+                    this.qrStatus = 'QR Cam: Tidak didukung';
+                }
+            } else {
+                this.qrStatus = 'QR Cam: Gunakan Chrome/Edge';
+            }
+        },
+
+        async loadCameras() {
+            if (!navigator.mediaDevices?.enumerateDevices) return;
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                this.videoDevices = devices.filter(d => d.kind === 'videoinput');
+                if (!this.selectedDeviceId && this.videoDevices.length > 0) {
+                    this.selectedDeviceId = this.videoDevices[0].deviceId;
+                }
+            } catch (e) {}
+        },
+
+        async switchCamera() {
+            if (this.sourceMode === 'cctv_url') {
+                localStorage.setItem('simsmk_cctv_url', this.cctvUrl);
+                if (this.$refs.video?.srcObject) {
+                    this.$refs.video.srcObject.getTracks().forEach(t => t.stop());
+                }
+                this.mirrorVideo = false;
+                this.streamReady = Boolean(this.cctvUrl.trim());
+                if (!this.streamReady) {
+                    this.camStatus = 'Masukkan URL MJPEG Stream CCTV terlebih dahulu.';
+                }
+                return;
+            }
+
+            if (this.sourceMode === 'phone_back') {
+                this.mirrorVideo = false;
+                await this.initCamera('', 'environment');
+                return;
+            }
+
+            this.mirrorVideo = true;
+            await this.initCamera(this.selectedDeviceId, 'user');
+        },
+
+        async initCamera(deviceId = '', facingMode = 'user') {
             this.streamReady = false;
             this.camStatus = 'Meminta izin akses kamera...';
 
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                this.camStatus = 'Browser memblokir kamera (pastikan akses via localhost atau HTTPS).';
+                this.camStatus = 'Kamera butuh localhost atau HTTPS (cek sertifikat LAN HP).';
                 return;
             }
 
@@ -166,8 +259,12 @@
                     this.$refs.video.srcObject.getTracks().forEach(track => track.stop());
                 }
 
+                const videoConstraints = deviceId
+                    ? { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 400 } }
+                    : { width: { ideal: 640 }, height: { ideal: 400 }, facingMode };
+
                 const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { width: { ideal: 640 }, height: { ideal: 400 }, facingMode: 'user' },
+                    video: videoConstraints,
                     audio: false
                 });
                 this.$refs.video.srcObject = stream;
@@ -176,11 +273,11 @@
             } catch (err) {
                 this.streamReady = false;
                 if (err.name === 'NotAllowedError') {
-                    this.camStatus = 'Izin kamera ditolak. Klik ikon di kiri URL browser lalu pilih Izinkan (Allow).';
+                    this.camStatus = 'Izin kamera ditolak. Izinkan kamera di pengaturan browser.';
                 } else if (err.name === 'NotFoundError') {
-                    this.camStatus = 'Perangkat webcam tidak ditemukan pada komputer ini.';
+                    this.camStatus = 'Perangkat kamera tidak ditemukan.';
                 } else if (err.name === 'NotReadableError') {
-                    this.camStatus = 'Kamera sedang digunakan oleh aplikasi lain (Zoom/Meet/Camera).';
+                    this.camStatus = 'Kamera sedang dipakai aplikasi lain.';
                 } else {
                     this.camStatus = 'Kamera tidak aktif: ' + (err.message || err.name);
                 }
@@ -203,7 +300,7 @@
 
                 this.modelsLoaded = true;
                 this.buildMatcher(@js($this->registeredFaces));
-                this.startFaceLoop();
+                this.startVisionLoop();
             } catch (e) {
                 this.aiStatus = 'Gagal memuat file model di public/models/';
             }
@@ -224,42 +321,87 @@
             this.aiStatus = `AI Aktif (${faces.length} Wajah Terdaftar)`;
         },
 
-        captureFrame() {
-            if (!this.streamReady || !this.$refs.video || this.$refs.video.videoWidth === 0) {
-                return '';
-            }
-            const canvas = this.$refs.canvas;
-            canvas.width = this.$refs.video.videoWidth;
-            canvas.height = this.$refs.video.videoHeight;
-            const ctx = canvas.getContext('2d');
-            ctx.save();
-            ctx.scale(-1, 1);
-            ctx.drawImage(this.$refs.video, -canvas.width, 0, canvas.width, canvas.height);
-            ctx.restore();
-            return canvas.toDataURL('image/jpeg', 0.82);
+        getActiveMediaElement() {
+            return this.sourceMode === 'cctv_url' ? this.$refs.cctvImg : this.$refs.video;
         },
 
-        startFaceLoop() {
+        captureFrame() {
+            const media = this.getActiveMediaElement();
+            if (!this.streamReady || !media) return '';
+
+            const w = this.sourceMode === 'cctv_url' ? (media.naturalWidth || 640) : media.videoWidth;
+            const h = this.sourceMode === 'cctv_url' ? (media.naturalHeight || 400) : media.videoHeight;
+            if (!w || !h) return '';
+
+            const canvas = this.$refs.canvas;
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.save();
+            if (this.mirrorVideo) {
+                ctx.scale(-1, 1);
+                ctx.drawImage(media, -canvas.width, 0, canvas.width, canvas.height);
+            } else {
+                ctx.drawImage(media, 0, 0, canvas.width, canvas.height);
+            }
+            ctx.restore();
+            try {
+                return canvas.toDataURL('image/jpeg', 0.82);
+            } catch (e) {
+                return '';
+            }
+        },
+
+        startVisionLoop() {
             if (this.scanTimer) clearInterval(this.scanTimer);
 
             this.scanTimer = setInterval(async () => {
-                if (!this.autoFaceMode || !this.streamReady || !this.modelsLoaded || this.isProcessing) {
-                    const ov = this.$refs.overlay;
-                    if (ov) ov.getContext('2d').clearRect(0, 0, ov.width, ov.height);
+                const overlay = this.$refs.overlay;
+                const media = this.getActiveMediaElement();
+
+                if (!this.streamReady || !media || this.isProcessing) {
+                    if (overlay) overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
                     return;
                 }
 
-                const video = this.$refs.video;
-                const overlay = this.$refs.overlay;
-                if (!video || video.videoWidth === 0) return;
+                const readyCheck = this.sourceMode === 'cctv_url'
+                    ? (media.complete && media.naturalWidth > 0)
+                    : (media.videoWidth > 0);
+                if (!readyCheck) return;
 
-                overlay.width = video.clientWidth;
-                overlay.height = video.clientHeight;
+                overlay.width = media.clientWidth;
+                overlay.height = media.clientHeight;
                 const ctx = overlay.getContext('2d');
                 ctx.clearRect(0, 0, overlay.width, overlay.height);
 
+                if (this.autoQrMode && this.barcodeDetector) {
+                    try {
+                        const barcodes = await this.barcodeDetector.detect(media);
+                        if (barcodes && barcodes.length > 0) {
+                            const rawCode = (barcodes[0].rawValue || '').trim();
+                            if (rawCode) {
+                                const nowTs = Date.now();
+                                if (!this.cooldowns['qr_' + rawCode] || (nowTs - this.cooldowns['qr_' + rawCode]) > 15000) {
+                                    this.cooldowns['qr_' + rawCode] = nowTs;
+                                    this.isProcessing = true;
+                                    const photo = this.captureFrame();
+
+                                    $wire.processFaceMatch(rawCode, photo).finally(() => {
+                                        this.isProcessing = false;
+                                        this.playBeep($wire.lastResult?.status || 'success');
+                                        this.$nextTick(() => this.$refs.codeInput?.focus());
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                if (!this.autoFaceMode || !this.modelsLoaded) return;
+
                 const detection = await faceapi
-                    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+                    .detectSingleFace(media, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
                     .withFaceLandmarks(true)
                     .withFaceDescriptor();
 
@@ -267,7 +409,7 @@
 
                 const resized = faceapi.resizeResults(detection, { width: overlay.width, height: overlay.height });
                 const box = resized.detection.box;
-                const mirroredX = overlay.width - box.x - box.width;
+                const drawX = this.mirrorVideo ? (overlay.width - box.x - box.width) : box.x;
 
                 let labelText = 'Wajah Terdeteksi (Belum Terdaftar)';
                 let boxColor = '#f59e0b';
@@ -295,28 +437,29 @@
 
                 ctx.strokeStyle = boxColor;
                 ctx.lineWidth = 3;
-                ctx.strokeRect(mirroredX, box.y, box.width, box.height);
+                ctx.strokeRect(drawX, box.y, box.width, box.height);
 
                 ctx.fillStyle = boxColor;
-                ctx.fillRect(mirroredX, Math.max(0, box.y - 24), Math.max(box.width, 190), 24);
+                ctx.fillRect(drawX, Math.max(0, box.y - 24), Math.max(box.width, 190), 24);
                 ctx.fillStyle = '#ffffff';
                 ctx.font = 'bold 12px sans-serif';
-                ctx.fillText(labelText, mirroredX + 6, Math.max(16, box.y - 7));
-            }, 1100);
+                ctx.fillText(labelText, drawX + 6, Math.max(16, box.y - 7));
+            }, 950);
         },
 
         async enrollCurrentFace() {
             const nisnValue = (this.$refs.codeInput?.value || '').trim();
             if (!nisnValue) {
                 this.playBeep('warning');
-                alert('Ketik atau scan NISN siswa terlebih dahulu pada kolom input.');
+                alert('Ketik, scan barcode/QR, atau tap RFID siswa terlebih dahulu.');
                 this.$refs.codeInput?.focus();
                 return;
             }
 
-            if (!this.streamReady || !this.modelsLoaded) {
+            const media = this.getActiveMediaElement();
+            if (!this.streamReady || !this.modelsLoaded || !media) {
                 this.playBeep('danger');
-                alert('Pastikan kamera dan model AI wajah sudah aktif terlebih dahulu.');
+                alert('Pastikan kamera dan model AI wajah sudah aktif.');
                 return;
             }
 
@@ -325,7 +468,7 @@
             this.aiStatus = 'Merekam titik wajah...';
 
             const detection = await faceapi
-                .detectSingleFace(this.$refs.video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+                .detectSingleFace(media, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
                 .withFaceLandmarks(true)
                 .withFaceDescriptor();
 
@@ -333,7 +476,7 @@
                 this.isProcessing = false;
                 this.aiStatus = prevStatus;
                 this.playBeep('danger');
-                alert('Wajah tidak terdeteksi di kamera. Posisikan wajah di tengah kamera dengan cahaya cukup.');
+                alert('Wajah tidak terdeteksi di kamera.');
                 return;
             }
 
@@ -347,7 +490,7 @@
                 this.isProcessing = false;
                 this.aiStatus = prevStatus;
                 this.playBeep('danger');
-                alert('Gagal menyimpan data wajah ke server: ' + (e.message || e));
+                alert('Gagal menyimpan data wajah: ' + (e.message || e));
             }
         },
 
@@ -362,44 +505,58 @@
         }
     }" x-init="setTimeout(() => initSystem(), 250)">
 
-        {{-- Kolom Kiri: Kamera Webcam AI + Input Scanner/NISN --}}
         <x-filament::section
-            heading="Pemindai Wajah Otomatis & Kartu Pelajar"
-            description="Siswa dapat langsung menatap kamera (jika wajah terdaftar) atau scan Barcode/QR/ketik NISN."
+            heading="Pemindai Wajah, QR/Barcode, RFID & Manual"
+            description="Mendukung scanner USB/Bluetooth, QR/Barcode kamera, kamera HP/webcam/CCTV face, RFID, dan NIS/NISN."
         >
-            <div style="display: flex; flex-direction: column; gap: 1rem;">
+            <div style="display: flex; flex-direction: column; gap: 0.9rem;">
+                <div class="gate-toolbar" wire:ignore>
+                    <select x-model="sourceMode" x-on:change="switchCamera()" class="gate-select" style="max-width: 195px;">
+                        <option value="device">📷 Webcam / Virtual CCTV</option>
+                        <option value="phone_back">📱 Kamera Belakang HP</option>
+                        <option value="cctv_url">📹 URL Stream CCTV (MJPEG)</option>
+                    </select>
+
+                    <template x-if="sourceMode === 'device'">
+                        <select x-model="selectedDeviceId" x-on:change="switchCamera()" class="gate-select">
+                            <template x-for="(cam, idx) in videoDevices" :key="cam.deviceId">
+                                <option :value="cam.deviceId" x-text="cam.label || ('Kamera ' + (idx + 1))"></option>
+                            </template>
+                        </select>
+                    </template>
+
+                    <template x-if="sourceMode === 'cctv_url'">
+                        <input
+                            type="text"
+                            x-model="cctvUrl"
+                            x-on:change="switchCamera()"
+                            placeholder="http://192.168.1.100/mjpeg..."
+                            class="gate-select"
+                        >
+                    </template>
+                </div>
+
                 <div class="gate-cam-box" wire:ignore>
-                    <video x-ref="video" autoplay playsinline muted></video>
+                    <video x-ref="video" x-show="sourceMode !== 'cctv_url'" :class="mirrorVideo ? 'mirrored' : ''" autoplay playsinline muted></video>
+                    <img x-ref="cctvImg" x-show="sourceMode === 'cctv_url' && streamReady" :src="cctvUrl" crossorigin="anonymous" class="cctv-stream" alt="CCTV Stream">
                     <canvas x-ref="overlay" class="gate-overlay-canvas"></canvas>
                     <canvas x-ref="canvas" width="640" height="400" style="display: none;"></canvas>
 
                     <div class="gate-ai-badge" x-show="streamReady">
-                        <span class="gate-pill" x-text="aiStatus"></span>
-                        <div style="display: flex; gap: 0.4rem;">
-                            <button
-                                type="button"
-                                x-on:click="soundEnabled = !soundEnabled"
-                                style="pointer-events: auto; cursor: pointer; border: none;"
-                                class="gate-pill"
-                                x-text="soundEnabled ? '🔊 Suara: ON' : '🔇 Suara: OFF'"
-                            ></button>
-                            <button
-                                type="button"
-                                x-on:click="autoFaceMode = !autoFaceMode"
-                                style="pointer-events: auto; cursor: pointer; border: none;"
-                                class="gate-pill"
-                                x-text="autoFaceMode ? '🟢 Scan Wajah: ON' : '⚪ Scan Wajah: OFF'"
-                            ></button>
+                        <div style="display: flex; flex-wrap: wrap; gap: 0.35rem;">
+                            <span class="gate-pill" x-text="aiStatus"></span>
+                            <span class="gate-pill" x-text="qrStatus"></span>
+                        </div>
+                        <div style="display: flex; flex-wrap: wrap; gap: 0.35rem;">
+                            <button type="button" x-on:click="soundEnabled = !soundEnabled" style="pointer-events: auto; cursor: pointer; border: none;" class="gate-pill" x-text="soundEnabled ? '🔊 Suara: ON' : '🔇 Suara: OFF'"></button>
+                            <button type="button" x-on:click="autoQrMode = !autoQrMode" style="pointer-events: auto; cursor: pointer; border: none;" class="gate-pill" x-text="autoQrMode ? '📱 QR Cam: ON' : '⚪ QR Cam: OFF'"></button>
+                            <button type="button" x-on:click="autoFaceMode = !autoFaceMode" style="pointer-events: auto; cursor: pointer; border: none;" class="gate-pill" x-text="autoFaceMode ? '🟢 Wajah: ON' : '⚪ Wajah: OFF'"></button>
                         </div>
                     </div>
 
                     <div class="gate-cam-overlay" x-show="!streamReady">
                         <div style="font-size: 0.88rem; font-weight: 600; max-width: 340px;" x-text="camStatus"></div>
-                        <button
-                            type="button"
-                            x-on:click="initSystem()"
-                            style="background: #4f46e5; color: #fff; border: none; padding: 0.55rem 1.1rem; border-radius: 0.6rem; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
-                        >
+                        <button type="button" x-on:click="initSystem()" style="background: #4f46e5; color: #fff; border: none; padding: 0.55rem 1.1rem; border-radius: 0.6rem; font-size: 0.8rem; font-weight: 700; cursor: pointer;">
                             🔄 Aktifkan / Muat Ulang Kamera
                         </button>
                     </div>
@@ -412,23 +569,18 @@
                         wire:model="scanCode"
                         class="gate-input"
                         style="flex: 1; min-width: 220px;"
-                        placeholder="Scan Barcode/QR atau Ketik NISN..."
+                        placeholder="Tap RFID / Barcode / QR / Ketik NIS atau NISN..."
                         autofocus
                         autocomplete="off"
                     >
                     <x-filament::button type="submit" size="lg" icon="heroicon-o-check-circle">
-                        Absen NISN
+                        Proses Kode
                     </x-filament::button>
                     <x-filament::button type="button" color="warning" size="lg" icon="heroicon-o-face-smile" x-on:click="enrollCurrentFace()">
                         Daftar Wajah
                     </x-filament::button>
                 </form>
 
-                <div style="font-size: 0.76rem; color: #64748b;">
-                    💡 <strong>Cara Daftarkan Wajah Baru:</strong> Ketik <strong>NISN siswa</strong> pada kolom di atas, minta siswa menghadap kamera, lalu klik tombol kuning <strong>Daftar Wajah</strong>.
-                </div>
-
-                {{-- Hasil Verifikasi & Perbandingan Foto --}}
                 @if ($lastResult)
                     @php
                         $bgMap = [
@@ -464,7 +616,6 @@
             </div>
         </x-filament::section>
 
-        {{-- Kolom Kanan: 10 Presensi Terakhir Hari Ini --}}
         <x-filament::section
             heading="Log Presensi Gerbang Hari Ini"
             description="10 pemindaian terbaru yang tercatat pada sistem."
