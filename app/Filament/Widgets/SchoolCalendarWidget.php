@@ -24,6 +24,7 @@ class SchoolCalendarWidget extends CalendarWidget implements HasForms
     protected HtmlString|string|bool|null $heading = 'Visual Kalender Akademik & Libur SMK';
     protected bool $dateClickEnabled = true;
     protected bool $eventClickEnabled = true;
+    protected static bool $isDiscovered = false;
 
     public ?array $calendarFormData = [];
 
