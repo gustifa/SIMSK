@@ -1,0 +1,509 @@
+<x-filament-panels::page>
+    <style>
+        .gate-grid {
+            display: grid;
+            grid-template-columns: 1.15fr 0.85fr;
+            gap: 1.5rem;
+        }
+        @media (max-width: 960px) {
+            .gate-grid { grid-template-columns: 1fr; }
+        }
+        .gate-cam-box {
+            position: relative;
+            width: 100%;
+            aspect-ratio: 16 / 10;
+            background: #0f172a;
+            border-radius: 1rem;
+            overflow: hidden;
+            border: 2px solid #4f46e5;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .gate-cam-box video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+        .gate-overlay-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 5;
+        }
+        .gate-ai-badge {
+            position: absolute;
+            top: 0.75rem;
+            left: 0.75rem;
+            right: 0.75rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.5rem;
+            z-index: 8;
+            pointer-events: none;
+        }
+        .gate-pill {
+            background: rgba(15, 23, 42, 0.78);
+            backdrop-filter: blur(6px);
+            color: #f8fafc;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 0.35rem 0.75rem;
+            border-radius: 9999px;
+            border: 1px solid rgba(255, 255, 255, 0.16);
+        }
+        .gate-cam-overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 0.75rem;
+            padding: 1.5rem;
+            text-align: center;
+            color: #cbd5e1;
+            background: rgba(15, 23, 42, 0.88);
+            z-index: 10;
+        }
+        .gate-input {
+            width: 100%;
+            padding: 0.85rem 1rem;
+            border-radius: 0.75rem;
+            border: 2px solid #6366f1;
+            font-size: 1.05rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+        }
+        .dark .gate-input {
+            background: #18181b;
+            color: #ffffff;
+        }
+        .gate-log-item {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.7rem 0.9rem;
+            border: 1px solid #e2e8f0;
+            border-radius: 0.85rem;
+            background: #f8fafc;
+        }
+        .dark .gate-log-item {
+            background: rgba(255, 255, 255, 0.03);
+            border-color: #27272a;
+        }
+    </style>
+
+    @php
+        $faceApiScript = file_exists(public_path('js/face-api.min.js'))
+            ? asset('js/face-api.min.js')
+            : asset('js/face-api.js');
+    @endphp
+    <script src="{{ $faceApiScript }}"></script>
+
+    <div class="gate-grid" x-data="{
+        streamReady: false,
+        modelsLoaded: false,
+        autoFaceMode: true,
+        soundEnabled: true,
+        isProcessing: false,
+        camStatus: 'Menginisialisasi kamera...',
+        aiStatus: 'Memuat AI Wajah Lokal...',
+        faceMatcher: null,
+        cooldowns: {},
+        scanTimer: null,
+
+        playBeep(type = 'success') {
+            if (!this.soundEnabled) return;
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+
+                if (type === 'success') {
+                    osc.frequency.setValueAtTime(880, ctx.currentTime);
+                    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.18);
+                } else if (type === 'warning') {
+                    osc.frequency.setValueAtTime(520, ctx.currentTime);
+                    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.28);
+                } else {
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(240, ctx.currentTime);
+                    gain.gain.setValueAtTime(0.25, ctx.currentTime);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.38);
+                }
+            } catch (e) {}
+        },
+
+        async initSystem() {
+            await this.initCamera();
+            await this.initFaceModels();
+            this.$refs.codeInput?.focus();
+        },
+
+        async initCamera() {
+            this.streamReady = false;
+            this.camStatus = 'Meminta izin akses kamera...';
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                this.camStatus = 'Browser memblokir kamera (pastikan akses via localhost atau HTTPS).';
+                return;
+            }
+
+            try {
+                if (this.$refs.video.srcObject) {
+                    this.$refs.video.srcObject.getTracks().forEach(track => track.stop());
+                }
+
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 640 }, height: { ideal: 400 }, facingMode: 'user' },
+                    audio: false
+                });
+                this.$refs.video.srcObject = stream;
+                await this.$refs.video.play();
+                this.streamReady = true;
+            } catch (err) {
+                this.streamReady = false;
+                if (err.name === 'NotAllowedError') {
+                    this.camStatus = 'Izin kamera ditolak. Klik ikon di kiri URL browser lalu pilih Izinkan (Allow).';
+                } else if (err.name === 'NotFoundError') {
+                    this.camStatus = 'Perangkat webcam tidak ditemukan pada komputer ini.';
+                } else if (err.name === 'NotReadableError') {
+                    this.camStatus = 'Kamera sedang digunakan oleh aplikasi lain (Zoom/Meet/Camera).';
+                } else {
+                    this.camStatus = 'Kamera tidak aktif: ' + (err.message || err.name);
+                }
+            }
+        },
+
+        async initFaceModels() {
+            if (typeof faceapi === 'undefined') {
+                this.aiStatus = 'Library face-api.js belum ditemukan di public/js/';
+                return;
+            }
+
+            try {
+                const modelUrl = '{{ asset('models') }}';
+                await Promise.all([
+                    faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
+                    faceapi.nets.faceLandmark68TinyNet.loadFromUri(modelUrl),
+                    faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl),
+                ]);
+
+                this.modelsLoaded = true;
+                this.buildMatcher(@js($this->registeredFaces));
+                this.startFaceLoop();
+            } catch (e) {
+                this.aiStatus = 'Gagal memuat file model di public/models/';
+            }
+        },
+
+        buildMatcher(faces) {
+            if (!faces || faces.length === 0) {
+                this.faceMatcher = null;
+                this.aiStatus = 'AI Siap (0 Wajah Terdaftar)';
+                return;
+            }
+
+            const labeled = faces.map(f => new faceapi.LabeledFaceDescriptors(
+                f.nisn + '|' + f.name,
+                [new Float32Array(f.descriptor)]
+            ));
+            this.faceMatcher = new faceapi.FaceMatcher(labeled, 0.46);
+            this.aiStatus = `AI Aktif (${faces.length} Wajah Terdaftar)`;
+        },
+
+        captureFrame() {
+            if (!this.streamReady || !this.$refs.video || this.$refs.video.videoWidth === 0) {
+                return '';
+            }
+            const canvas = this.$refs.canvas;
+            canvas.width = this.$refs.video.videoWidth;
+            canvas.height = this.$refs.video.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.save();
+            ctx.scale(-1, 1);
+            ctx.drawImage(this.$refs.video, -canvas.width, 0, canvas.width, canvas.height);
+            ctx.restore();
+            return canvas.toDataURL('image/jpeg', 0.82);
+        },
+
+        startFaceLoop() {
+            if (this.scanTimer) clearInterval(this.scanTimer);
+
+            this.scanTimer = setInterval(async () => {
+                if (!this.autoFaceMode || !this.streamReady || !this.modelsLoaded || this.isProcessing) {
+                    const ov = this.$refs.overlay;
+                    if (ov) ov.getContext('2d').clearRect(0, 0, ov.width, ov.height);
+                    return;
+                }
+
+                const video = this.$refs.video;
+                const overlay = this.$refs.overlay;
+                if (!video || video.videoWidth === 0) return;
+
+                overlay.width = video.clientWidth;
+                overlay.height = video.clientHeight;
+                const ctx = overlay.getContext('2d');
+                ctx.clearRect(0, 0, overlay.width, overlay.height);
+
+                const detection = await faceapi
+                    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+                    .withFaceLandmarks(true)
+                    .withFaceDescriptor();
+
+                if (!detection) return;
+
+                const resized = faceapi.resizeResults(detection, { width: overlay.width, height: overlay.height });
+                const box = resized.detection.box;
+                const mirroredX = overlay.width - box.x - box.width;
+
+                let labelText = 'Wajah Terdeteksi (Belum Terdaftar)';
+                let boxColor = '#f59e0b';
+
+                if (this.faceMatcher) {
+                    const best = this.faceMatcher.findBestMatch(detection.descriptor);
+                    if (best.label !== 'unknown') {
+                        const [nisn, studentName] = best.label.split('|');
+                        labelText = `${studentName} (${nisn})`;
+                        boxColor = '#10b981';
+
+                        const nowTs = Date.now();
+                        if (!this.cooldowns[nisn] || (nowTs - this.cooldowns[nisn]) > 15000) {
+                            this.cooldowns[nisn] = nowTs;
+                            this.isProcessing = true;
+                            const photo = this.captureFrame();
+
+                            $wire.processFaceMatch(nisn, photo).finally(() => {
+                                this.isProcessing = false;
+                                this.playBeep($wire.lastResult?.status || 'success');
+                            });
+                        }
+                    }
+                }
+
+                ctx.strokeStyle = boxColor;
+                ctx.lineWidth = 3;
+                ctx.strokeRect(mirroredX, box.y, box.width, box.height);
+
+                ctx.fillStyle = boxColor;
+                ctx.fillRect(mirroredX, Math.max(0, box.y - 24), Math.max(box.width, 190), 24);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 12px sans-serif';
+                ctx.fillText(labelText, mirroredX + 6, Math.max(16, box.y - 7));
+            }, 1100);
+        },
+
+        async enrollCurrentFace() {
+            const nisnValue = (this.$refs.codeInput?.value || '').trim();
+            if (!nisnValue) {
+                this.playBeep('warning');
+                alert('Ketik atau scan NISN siswa terlebih dahulu pada kolom input.');
+                this.$refs.codeInput?.focus();
+                return;
+            }
+
+            if (!this.streamReady || !this.modelsLoaded) {
+                this.playBeep('danger');
+                alert('Pastikan kamera dan model AI wajah sudah aktif terlebih dahulu.');
+                return;
+            }
+
+            this.isProcessing = true;
+            const prevStatus = this.aiStatus;
+            this.aiStatus = 'Merekam titik wajah...';
+
+            const detection = await faceapi
+                .detectSingleFace(this.$refs.video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+                .withFaceLandmarks(true)
+                .withFaceDescriptor();
+
+            if (!detection) {
+                this.isProcessing = false;
+                this.aiStatus = prevStatus;
+                this.playBeep('danger');
+                alert('Wajah tidak terdeteksi di kamera. Posisikan wajah di tengah kamera dengan cahaya cukup.');
+                return;
+            }
+
+            const descriptorArray = Array.from(detection.descriptor);
+
+            try {
+                await $wire.enrollStudentFace(nisnValue, descriptorArray);
+                this.playBeep($wire.lastResult?.status || 'success');
+                setTimeout(() => window.location.reload(), 900);
+            } catch (e) {
+                this.isProcessing = false;
+                this.aiStatus = prevStatus;
+                this.playBeep('danger');
+                alert('Gagal menyimpan data wajah ke server: ' + (e.message || e));
+            }
+        },
+
+        captureAndSubmit() {
+            const photo = this.captureFrame();
+            this.isProcessing = true;
+            $wire.processScan(photo).finally(() => {
+                this.isProcessing = false;
+                this.playBeep($wire.lastResult?.status || 'success');
+                this.$nextTick(() => this.$refs.codeInput?.focus());
+            });
+        }
+    }" x-init="setTimeout(() => initSystem(), 250)">
+
+        {{-- Kolom Kiri: Kamera Webcam AI + Input Scanner/NISN --}}
+        <x-filament::section
+            heading="Pemindai Wajah Otomatis & Kartu Pelajar"
+            description="Siswa dapat langsung menatap kamera (jika wajah terdaftar) atau scan Barcode/QR/ketik NISN."
+        >
+            <div style="display: flex; flex-direction: column; gap: 1rem;">
+                <div class="gate-cam-box" wire:ignore>
+                    <video x-ref="video" autoplay playsinline muted></video>
+                    <canvas x-ref="overlay" class="gate-overlay-canvas"></canvas>
+                    <canvas x-ref="canvas" width="640" height="400" style="display: none;"></canvas>
+
+                    <div class="gate-ai-badge" x-show="streamReady">
+                        <span class="gate-pill" x-text="aiStatus"></span>
+                        <div style="display: flex; gap: 0.4rem;">
+                            <button
+                                type="button"
+                                x-on:click="soundEnabled = !soundEnabled"
+                                style="pointer-events: auto; cursor: pointer; border: none;"
+                                class="gate-pill"
+                                x-text="soundEnabled ? '🔊 Suara: ON' : '🔇 Suara: OFF'"
+                            ></button>
+                            <button
+                                type="button"
+                                x-on:click="autoFaceMode = !autoFaceMode"
+                                style="pointer-events: auto; cursor: pointer; border: none;"
+                                class="gate-pill"
+                                x-text="autoFaceMode ? '🟢 Scan Wajah: ON' : '⚪ Scan Wajah: OFF'"
+                            ></button>
+                        </div>
+                    </div>
+
+                    <div class="gate-cam-overlay" x-show="!streamReady">
+                        <div style="font-size: 0.88rem; font-weight: 600; max-width: 340px;" x-text="camStatus"></div>
+                        <button
+                            type="button"
+                            x-on:click="initSystem()"
+                            style="background: #4f46e5; color: #fff; border: none; padding: 0.55rem 1.1rem; border-radius: 0.6rem; font-size: 0.8rem; font-weight: 700; cursor: pointer;"
+                        >
+                            🔄 Aktifkan / Muat Ulang Kamera
+                        </button>
+                    </div>
+                </div>
+
+                <form x-on:submit.prevent="captureAndSubmit()" style="display: flex; flex-wrap: wrap; gap: 0.65rem;">
+                    <input
+                        type="text"
+                        x-ref="codeInput"
+                        wire:model="scanCode"
+                        class="gate-input"
+                        style="flex: 1; min-width: 220px;"
+                        placeholder="Scan Barcode/QR atau Ketik NISN..."
+                        autofocus
+                        autocomplete="off"
+                    >
+                    <x-filament::button type="submit" size="lg" icon="heroicon-o-check-circle">
+                        Absen NISN
+                    </x-filament::button>
+                    <x-filament::button type="button" color="warning" size="lg" icon="heroicon-o-face-smile" x-on:click="enrollCurrentFace()">
+                        Daftar Wajah
+                    </x-filament::button>
+                </form>
+
+                <div style="font-size: 0.76rem; color: #64748b;">
+                    💡 <strong>Cara Daftarkan Wajah Baru:</strong> Ketik <strong>NISN siswa</strong> pada kolom di atas, minta siswa menghadap kamera, lalu klik tombol kuning <strong>Daftar Wajah</strong>.
+                </div>
+
+                {{-- Hasil Verifikasi & Perbandingan Foto --}}
+                @if ($lastResult)
+                    @php
+                        $bgMap = [
+                            'success' => 'background: #ecfdf5; border: 1px solid #10b981; color: #065f46;',
+                            'warning' => 'background: #fffbeb; border: 1px solid #f59e0b; color: #92400e;',
+                            'danger'  => 'background: #fef2f2; border: 1px solid #ef4444; color: #991b1b;',
+                        ];
+                    @endphp
+                    <div style="{{ $bgMap[$lastResult['status']] ?? $bgMap['danger'] }} border-radius: 0.875rem; padding: 1rem 1.25rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem;">
+                        <div>
+                            <div style="font-weight: 800; font-size: 0.95rem;">{{ $lastResult['title'] }}</div>
+                            <div style="font-size: 0.82rem; margin-top: 0.2rem;">{{ $lastResult['message'] }}</div>
+                        </div>
+
+                        @if (!empty($lastResult['photo_url']) || !empty($lastResult['profile_url']))
+                            <div style="display: flex; gap: 0.5rem; flex-shrink: 0;">
+                                @if (!empty($lastResult['profile_url']))
+                                    <div style="text-align: center;">
+                                        <img src="{{ $lastResult['profile_url'] }}" style="width: 52px; height: 52px; border-radius: 0.5rem; object-fit: cover;" alt="Profil">
+                                        <div style="font-size: 0.62rem; font-weight: 700;">Profil</div>
+                                    </div>
+                                @endif
+                                @if (!empty($lastResult['photo_url']))
+                                    <div style="text-align: center;">
+                                        <img src="{{ $lastResult['photo_url'] }}" style="width: 52px; height: 52px; border-radius: 0.5rem; object-fit: cover;" alt="Gerbang">
+                                        <div style="font-size: 0.62rem; font-weight: 700;">Gerbang</div>
+                                    </div>
+                                @endif
+                            </div>
+                        @endif
+                    </div>
+                @endif
+            </div>
+        </x-filament::section>
+
+        {{-- Kolom Kanan: 10 Presensi Terakhir Hari Ini --}}
+        <x-filament::section
+            heading="Log Presensi Gerbang Hari Ini"
+            description="10 pemindaian terbaru yang tercatat pada sistem."
+        >
+            <div style="display: flex; flex-direction: column; gap: 0.65rem;">
+                @forelse ($this->todayScans as $scan)
+                    <div class="gate-log-item">
+                        @if ($scan->photo_path)
+                            <img src="{{ \Illuminate\Support\Facades\Storage::url($scan->photo_path) }}" style="width: 44px; height: 44px; border-radius: 0.5rem; object-fit: cover; flex-shrink: 0;" alt="Foto">
+                        @else
+                            <div style="width: 44px; height: 44px; border-radius: 0.5rem; background: #cbd5e1; flex-shrink: 0;"></div>
+                        @endif
+
+                        <div style="flex: 1; min-width: 0;">
+                            <div style="font-size: 0.85rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                                {{ $scan->student?->full_name ?? '-' }}
+                            </div>
+                            <div style="font-size: 0.72rem; color: #64748b;">
+                                {{ $scan->student?->classroom?->name ?? '-' }} • {{ $scan->check_out_time ?? $scan->check_in_time }} WIB
+                            </div>
+                        </div>
+
+                        <span style="
+                            font-size: 0.68rem;
+                            font-weight: 800;
+                            padding: 0.2rem 0.6rem;
+                            border-radius: 9999px;
+                            background: {{ $scan->status === 'terlambat' ? '#fef3c7' : '#dcfce7' }};
+                            color: {{ $scan->status === 'terlambat' ? '#92400e' : '#15803d' }};
+                        ">
+                            {{ strtoupper($scan->status) }}
+                        </span>
+                    </div>
+                @empty
+                    <div style="text-align: center; padding: 2.5rem 1rem; font-size: 0.82rem; color: #64748b;">
+                        Belum ada siswa yang melakukan scan gerbang hari ini.
+                    </div>
+                @endforelse
+            </div>
+        </x-filament::section>
+    </div>
+</x-filament-panels::page>
