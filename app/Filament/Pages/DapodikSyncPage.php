@@ -4,6 +4,7 @@ namespace App\Filament\Pages;
 
 use App\Models\AcademicYear;
 use App\Models\Setting;
+use App\Services\CloudflareTunnelService;
 use App\Services\DapodikSyncService;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
@@ -113,9 +114,104 @@ class DapodikSyncPage extends Page implements HasForms
         $this->notifyUser('success', 'Tersimpan!', 'Konfigurasi & Token Dapodik berhasil disimpan ke database.');
     }
 
+    public function getTunnelStatus(): array
+    {
+        $tunnel = app(CloudflareTunnelService::class);
+        $running = $tunnel->isRunning();
+        $url = $running ? $tunnel->getPublicUrl() : null;
+
+        return [
+            'running'  => $running,
+            'url'      => $url,
+            'push_url' => $url ? "{$url}/api/dapodik/push" : null,
+        ];
+    }
+
+    public function getPowerShellScriptProperty(): string
+    {
+        $state = $this->form->getState();
+        $status = $this->getTunnelStatus();
+        $pushUrl = $status['push_url'] ?? 'https://AKTIFKAN-TUNNEL-DULU/api/dapodik/push';
+        $token = trim((string) ($state['token'] ?? 'el4Jy4vZCa2kSlx'));
+        $npsn = trim((string) ($state['npsn'] ?? '10307532'));
+
+        return <<<PS1
+\$DapodikUrl = "http://127.0.0.1:5726"
+\$SimUrl     = "{$pushUrl}"
+\$Token      = "{$token}"
+\$Npsn       = "{$npsn}"
+
+\$Headers = @{
+    "Authorization" = "Bearer \$Token"
+    "Accept"        = "application/json"
+}
+
+try {
+    Write-Host "1. Mengambil data Sekolah, GTK, Rombel & Siswa dari API Dapodik (127.0.0.1)..." -ForegroundColor Cyan
+    \$sekolah = (Invoke-RestMethod -Uri "\$DapodikUrl/WebService/getSekolah?npsn=\$Npsn" -Headers \$Headers).rows
+    \$gtk     = (Invoke-RestMethod -Uri "\$DapodikUrl/WebService/getGtk?npsn=\$Npsn" -Headers \$Headers).rows
+    \$rombel  = (Invoke-RestMethod -Uri "\$DapodikUrl/WebService/getRombonganBelajar?npsn=\$Npsn" -Headers \$Headers).rows
+    \$siswa   = (Invoke-RestMethod -Uri "\$DapodikUrl/WebService/getPesertaDidik?npsn=\$Npsn" -Headers \$Headers).rows
+
+    Write-Host "2. Mengirim ke API SIMS SMK..." -ForegroundColor Yellow
+    \$Payload = @{
+        sekolah = \$sekolah
+        gtk     = \$gtk
+        rombel  = \$rombel
+        siswa   = \$siswa
+    } | ConvertTo-Json -Depth 10 -Compress
+
+    \$Utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes(\$Payload)
+    \$Res = Invoke-RestMethod -Uri \$SimUrl -Method Post -Headers \$Headers -ContentType "application/json; charset=utf-8" -Body \$Utf8Bytes
+
+    Write-Host "BERHASIL! Data masuk:" (\$Res.summary | ConvertTo-Json -Compress) -ForegroundColor Green
+} catch {
+    Write-Host "ERROR:" \$_.Exception.Message -ForegroundColor Red
+    if (\$_.ErrorDetails.Message) {
+        Write-Host "Detail:" \$_.ErrorDetails.Message -ForegroundColor Yellow
+    }
+}
+Pause
+PS1;
+    }
+
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('startTunnel')
+                ->label(fn (): string => app(CloudflareTunnelService::class)->isRunning() ? 'Tunnel Aktif' : 'Aktifkan Tunnel')
+                ->icon('heroicon-o-globe-alt')
+                ->color(fn (): string => app(CloudflareTunnelService::class)->isRunning() ? 'success' : 'warning')
+                ->action(function (): void {
+                    $this->persistConfig();
+
+                    try {
+                        $url = app(CloudflareTunnelService::class)->start(8000);
+                        $this->notifyUser(
+                            'success',
+                            'Cloudflare Tunnel Aktif!',
+                            "Endpoint Push API: {$url}/api/dapodik/push"
+                        );
+                    } catch (Throwable $e) {
+                        report($e);
+                        $this->notifyUser(
+                            'error',
+                            'Gagal Menjalankan Tunnel',
+                            $e->getMessage() . "\n\n[" . basename($e->getFile()) . ':' . $e->getLine() . ']'
+                        );
+                    }
+                }),
+
+            Action::make('stopTunnel')
+                ->label('Matikan Tunnel')
+                ->icon('heroicon-o-stop-circle')
+                ->color('danger')
+                ->visible(fn (): bool => app(CloudflareTunnelService::class)->isRunning())
+                ->action(function (): void {
+                    app(CloudflareTunnelService::class)->stop();
+                    $this->notifyUser('success', 'Tunnel Dimatikan', 'Akses publik sementara telah ditutup.');
+                }),
+
             Action::make('testConnection')
                 ->label('Tes Koneksi')
                 ->icon('heroicon-o-signal')
@@ -134,10 +230,11 @@ class DapodikSyncPage extends Page implements HasForms
                             "Berhasil terhubung dengan: {$namaSekolah} (NPSN: {$npsn})"
                         );
                     } catch (Throwable $e) {
+                        report($e);
                         $this->notifyUser(
                             'error',
                             'Koneksi Dapodik Gagal',
-                            $e->getMessage()
+                            $e->getMessage() . "\n\n[" . basename($e->getFile()) . ':' . $e->getLine() . ']'
                         );
                     }
                 }),
@@ -186,7 +283,12 @@ class DapodikSyncPage extends Page implements HasForms
 
                         $this->notifyUser('success', 'Sinkronisasi Selesai!', $summary);
                     } catch (Throwable $e) {
-                        $this->notifyUser('error', 'Sinkronisasi Gagal', $e->getMessage());
+                        report($e);
+                        $this->notifyUser(
+                            'error',
+                            'Sinkronisasi Gagal',
+                            $e->getMessage() . "\n\n[" . basename($e->getFile()) . ':' . $e->getLine() . ']'
+                        );
                     }
                 }),
         ];

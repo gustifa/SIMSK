@@ -12,6 +12,14 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Percayakan reverse proxy Cloudflare Tunnel agar HTTPS & aset CSS/JS Filament termuat normal
+        $middleware->trustProxies(at: '*');
+
+        // Kecualikan endpoint Push API Dapodik dari validasi CSRF
+        $middleware->validateCsrfTokens(except: [
+            'api/dapodik/push',
+        ]);
+
         $middleware->web(append: [
             \App\Http\Middleware\HandleInertiaRequests::class,
         ]);
