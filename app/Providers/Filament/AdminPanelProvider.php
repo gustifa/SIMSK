@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use App\Models\Setting;
 use BezhanSalleh\FilamentShield\FilamentShieldPlugin;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
@@ -99,6 +100,92 @@ class AdminPanelProvider extends PanelProvider
                         .fi-sidebar-item-button {
                             padding-top: 0.38rem !important;
                             padding-bottom: 0.38rem !important;
+                        }
+
+                        /* Topbar Desktop: Info Instansi, Aplikasi & Pintasan Cepat */
+                        .sims-topbar-info {
+                            display: none;
+                        }
+                        @media (min-width: 1024px) {
+                            .sims-topbar-info {
+                                display: flex;
+                                align-items: center;
+                                gap: 0.85rem;
+                                padding-left: 0.35rem;
+                            }
+                        }
+                        .sims-topbar-badge {
+                            display: inline-flex;
+                            align-items: center;
+                            gap: 0.38rem;
+                            padding: 0.25rem 0.65rem;
+                            border-radius: 9999px;
+                            background: #eef2ff;
+                            color: #4338ca;
+                            font-size: 0.72rem;
+                            font-weight: 700;
+                            border: 1px solid #c7d2fe;
+                            white-space: nowrap;
+                        }
+                        .dark .sims-topbar-badge {
+                            background: rgba(99, 102, 241, 0.15);
+                            color: #a5b4fc;
+                            border-color: rgba(99, 102, 241, 0.35);
+                        }
+                        .sims-topbar-school {
+                            font-size: 0.82rem;
+                            font-weight: 700;
+                            color: #0f172a;
+                            white-space: nowrap;
+                        }
+                        .dark .sims-topbar-school {
+                            color: #f8fafc;
+                        }
+                        .sims-topbar-sub {
+                            font-size: 0.68rem;
+                            color: #64748b;
+                            white-space: nowrap;
+                        }
+                        .dark .sims-topbar-sub {
+                            color: #94a3b8;
+                        }
+                        .sims-topbar-divider {
+                            height: 20px;
+                            width: 1px;
+                            background: #e2e8f0;
+                        }
+                        .dark .sims-topbar-divider {
+                            background: #27272a;
+                        }
+                        .sims-topbar-chip {
+                            display: inline-flex;
+                            align-items: center;
+                            gap: 0.35rem;
+                            padding: 0.32rem 0.68rem;
+                            border-radius: 0.6rem;
+                            background: #f8fafc;
+                            border: 1px solid #e2e8f0;
+                            color: #334155;
+                            font-size: 0.73rem;
+                            font-weight: 600;
+                            text-decoration: none;
+                            white-space: nowrap;
+                            transition: all 0.15s ease;
+                        }
+                        .sims-topbar-chip:hover {
+                            background: #eef2ff;
+                            border-color: #c7d2fe;
+                            color: #4338ca;
+                        }
+                        .dark .sims-topbar-chip {
+                            background: #18181b;
+                            border-color: #27272a;
+                            color: #cbd5e1;
+                        }
+                        .dark .sims-topbar-chip:hover {
+                            background: rgba(99, 102, 241, 0.15);
+                            border-color: rgba(99, 102, 241, 0.35);
+                            color: #a5b4fc;
                         }
 
                         /* Kartu Profil & Logout di Sidebar Footer */
@@ -335,6 +422,51 @@ class AdminPanelProvider extends PanelProvider
                             }
                         }
                     </style>
+                HTML)
+            )
+            ->renderHook(
+                PanelsRenderHook::TOPBAR_START,
+                fn (): string => Blade::render(<<<'HTML'
+                    @auth
+                    @php
+                        $dapodik = \App\Models\Setting::getGroup('dapodik_config', []);
+                        $schoolName = $dapodik['school_name'] ?? 'SMK Negeri 1 Bukittinggi';
+                        $npsn = $dapodik['npsn'] ?? '10307532';
+                    @endphp
+                    <div class="sims-topbar-info">
+                        <div style="display: flex; align-items: center; gap: 0.65rem;">
+                            <span class="sims-topbar-badge">
+                                <span style="width: 7px; height: 7px; border-radius: 9999px; background: #10b981;"></span>
+                                SIMS SMK v1.0
+                            </span>
+                            <div style="line-height: 1.2;">
+                                <div class="sims-topbar-school">
+                                    {{ $schoolName }}
+                                </div>
+                                <div class="sims-topbar-sub">
+                                    NPSN: {{ $npsn }} • Sistem Informasi Manajemen Sekolah Terpadu
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="sims-topbar-divider"></div>
+
+                        <div style="display: flex; align-items: center; gap: 0.45rem;">
+                            <a href="{{ url('/admin/gate-scanner-page') }}" wire:navigate class="sims-topbar-chip">
+                                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 3.75 9.375v-4.5ZM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 0 1-1.125-1.125v-4.5ZM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 13.5 9.375v-4.5Z"/>
+                                </svg>
+                                <span>Scan Gerbang</span>
+                            </a>
+                            <a href="{{ url('/admin/about-app-page') }}" wire:navigate class="sims-topbar-chip">
+                                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>
+                                </svg>
+                                <span>Tentang Aplikasi</span>
+                            </a>
+                        </div>
+                    </div>
+                    @endauth
                 HTML)
             )
             ->renderHook(
