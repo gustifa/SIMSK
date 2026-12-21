@@ -30,6 +30,7 @@ class AdminPanelProvider extends PanelProvider
             ->id('admin')
             ->path('admin')
             ->login()
+            ->profile()
             ->brandName('SIMS SMK')
             ->font('Plus Jakarta Sans')
             ->colors([
@@ -73,6 +74,108 @@ class AdminPanelProvider extends PanelProvider
                 PanelsRenderHook::HEAD_END,
                 fn (): string => Blade::render(<<<'HTML'
                     <style>
+                        /* Merapatkan jarak vertikal menu & grup sidebar di Desktop */
+                        .fi-sidebar-nav {
+                            padding-top: 0.75rem !important;
+                            padding-bottom: 1rem !important;
+                        }
+                        .fi-sidebar-nav-groups {
+                            row-gap: 0.3rem !important;
+                        }
+                        .fi-sidebar-group {
+                            margin-top: 0 !important;
+                            row-gap: 0.15rem !important;
+                        }
+                        .fi-sidebar-group-btn,
+                        .fi-sidebar-group-button {
+                            padding-top: 0.42rem !important;
+                            padding-bottom: 0.42rem !important;
+                        }
+                        .fi-sidebar-group-items {
+                            row-gap: 0.12rem !important;
+                            padding-top: 0.15rem !important;
+                        }
+                        .fi-sidebar-item-btn,
+                        .fi-sidebar-item-button {
+                            padding-top: 0.38rem !important;
+                            padding-bottom: 0.38rem !important;
+                        }
+
+                        /* Kartu Profil & Logout di Sidebar Footer */
+                        .sims-sidebar-footer {
+                            padding: 0.75rem;
+                            border-top: 1px solid #e2e8f0;
+                            margin-top: auto;
+                        }
+                        .dark .sims-sidebar-footer {
+                            border-top-color: #27272a;
+                        }
+                        .sims-sidebar-user-card {
+                            display: flex;
+                            align-items: center;
+                            justify-content: space-between;
+                            gap: 0.5rem;
+                            padding: 0.55rem 0.65rem;
+                            border-radius: 0.85rem;
+                            background: #f8fafc;
+                            border: 1px solid #e2e8f0;
+                            transition: border-color 0.15s ease;
+                        }
+                        .sims-sidebar-user-card:hover {
+                            border-color: #c7d2fe;
+                        }
+                        .dark .sims-sidebar-user-card {
+                            background: #18181b;
+                            border-color: #27272a;
+                        }
+                        .sims-sidebar-user-name {
+                            font-size: 0.8rem;
+                            font-weight: 700;
+                            color: #0f172a;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                        }
+                        .dark .sims-sidebar-user-name {
+                            color: #f8fafc;
+                        }
+                        .sims-sidebar-user-role {
+                            font-size: 0.7rem;
+                            color: #64748b;
+                            white-space: nowrap;
+                            overflow: hidden;
+                            text-overflow: ellipsis;
+                        }
+                        .dark .sims-sidebar-user-role {
+                            color: #94a3b8;
+                        }
+                        .sims-sidebar-logout-btn {
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 0.6rem;
+                            border: 1px solid #fecdd3;
+                            background: #fff1f2;
+                            color: #e11d48;
+                            cursor: pointer;
+                            transition: background-color 0.15s ease;
+                        }
+                        .sims-sidebar-logout-btn:hover {
+                            background: #ffe4e6;
+                        }
+                        .dark .sims-sidebar-logout-btn {
+                            background: rgba(225, 29, 72, 0.14);
+                            border-color: rgba(225, 29, 72, 0.35);
+                            color: #fb7185;
+                        }
+                        /* Sembunyikan isi teks kartu jika sidebar sedang mode mini/collapsed */
+                        .fi-sidebar-close-collapse-sidebar-btn ~ * .sims-sidebar-hide-collapsed,
+                        aside.fi-sidebar[style*="width: 4.5rem"] .sims-sidebar-hide-collapsed {
+                            display: none !important;
+                        }
+
                         .fi-section, .fi-wi-stats-overview-stat, .fi-ta-ctn, .fi-wi-account {
                             border-radius: 1rem !important;
                             box-shadow: 0 4px 20px -2px rgb(0 0 0 / 0.05) !important;
@@ -232,6 +335,48 @@ class AdminPanelProvider extends PanelProvider
                             }
                         }
                     </style>
+                HTML)
+            )
+            ->renderHook(
+                PanelsRenderHook::SIDEBAR_FOOTER,
+                fn (): string => Blade::render(<<<'HTML'
+                    @auth
+                    @php
+                        $user = auth()->user();
+                        $initials = collect(explode(' ', trim($user->name ?? 'AS')))
+                            ->filter()
+                            ->map(fn ($word) => mb_substr($word, 0, 1))
+                            ->take(2)
+                            ->implode('');
+                        $roleLabel = ucfirst($user->roles->first()?->name ?? 'Administrator');
+                    @endphp
+                    <div class="sims-sidebar-footer">
+                        <div class="sims-sidebar-user-card">
+                            <a href="{{ filament()->getProfileUrl() }}" wire:navigate title="Pengaturan Profil & Kata Sandi" style="display: flex; align-items: center; gap: 0.6rem; text-decoration: none; min-width: 0; flex: 1;">
+                                <div style="width: 34px; height: 34px; border-radius: 9999px; background: linear-gradient(135deg, #4f46e5, #3730a3); color: #ffffff; font-weight: 700; font-size: 0.78rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                    {{ strtoupper($initials ?: 'AS') }}
+                                </div>
+                                <div class="sims-sidebar-hide-collapsed" style="min-width: 0; line-height: 1.25;">
+                                    <div class="sims-sidebar-user-name">
+                                        {{ $user->name }}
+                                    </div>
+                                    <div class="sims-sidebar-user-role">
+                                        {{ $roleLabel }} • Profil
+                                    </div>
+                                </div>
+                            </a>
+
+                            <form method="POST" action="{{ filament()->getLogoutUrl() }}" class="sims-sidebar-hide-collapsed" style="margin: 0; flex-shrink: 0;">
+                                @csrf
+                                <button type="submit" title="Keluar (Logout)" class="sims-sidebar-logout-btn">
+                                    <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0 0 13.5 3h-6a2.25 2.25 0 0 0-2.25 2.25v13.5A2.25 2.25 0 0 0 7.5 21h6a2.25 2.25 0 0 0 2.25-2.25V15m3 0 3-3m0 0-3-3m3 3H9"/>
+                                    </svg>
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                    @endauth
                 HTML)
             )
             ->renderHook(
