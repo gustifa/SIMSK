@@ -14,12 +14,17 @@ use Filament\Panel;
 use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
 use Filament\View\PanelsRenderHook;
+use Illuminate\Auth\Events\Failed;
+use Illuminate\Auth\Events\Login;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\HtmlString;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 
 class AdminPanelProvider extends PanelProvider
@@ -32,7 +37,31 @@ class AdminPanelProvider extends PanelProvider
             ->path('admin')
             ->login()
             ->profile()
-            ->brandName('SIMS SMK')
+            ->brandName(fn (): string => Setting::getGroup('app_info', [])['app_short_name'] ?? config('app.name', 'SIMS SMK'))
+            ->brandLogo(function (): ?HtmlString {
+                $appInfo = Setting::getGroup('app_info', []);
+                $logo = $appInfo['favicon_path'] ?? null;
+                $name = $appInfo['app_short_name'] ?? config('app.name', 'SIMS SMK');
+
+                if (! $logo) {
+                    return null;
+                }
+
+                $url = Storage::url($logo);
+
+                return new HtmlString(
+                    '<div style="display: inline-flex; flex-direction: column; align-items: center; gap: 0.45rem;" class="sims-brand-wrap">'
+                    . '<img src="' . e($url) . '" alt="' . e($name) . '" style="height: 56px; width: auto; object-fit: contain;" class="sims-brand-img" />'
+                    . '<span style="font-weight: 800; font-size: 1.05rem; letter-spacing: 0.02em; line-height: 1.1;" class="sims-brand-text">' . e($name) . '</span>'
+                    . '</div>'
+                );
+            })
+            ->brandLogoHeight('auto')
+            ->favicon(function (): ?string {
+                $logo = Setting::getGroup('app_info', [])['favicon_path'] ?? null;
+
+                return $logo ? Storage::url($logo) : null;
+            })
             ->font('Plus Jakarta Sans')
             ->colors([
                 'primary' => Color::Indigo,
@@ -66,15 +95,74 @@ class AdminPanelProvider extends PanelProvider
             ->discoverWidgets(in: app_path('Filament/Widgets'), for: 'App\Filament\Widgets')
             ->widgets([
                 \App\Filament\Widgets\SchoolOverviewBannerWidget::class,
-                // AccountWidget::class,
             ])
             ->plugins([
                 FilamentShieldPlugin::make(),
             ])
+            ->bootUsing(function (): void {
+                // Notifikasi saat berhasil login ke panel admin
+                Event::listen(Login::class, function (Login $event): void {
+                    if (request()->is('admin*') || request()->is('livewire*')) {
+                        session()->flash('sims_auth_swal', [
+                            'type'  => 'success',
+                            'title' => 'Berhasil Login!',
+                            'text'  => 'Selamat datang kembali, ' . ($event->user->name ?? 'Pengguna') . '.',
+                        ]);
+                    }
+                });
+
+                // Notifikasi saat gagal login (email/password salah)
+                Event::listen(Failed::class, function (Failed $event): void {
+                    if (request()->is('admin*') || request()->is('livewire*')) {
+                        session()->flash('sims_auth_swal', [
+                            'type'  => 'error',
+                            'title' => 'Gagal Login!',
+                            'text'  => 'Email atau kata sandi tidak sesuai. Silakan periksa kembali.',
+                        ]);
+                    }
+                });
+            })
             ->renderHook(
                 PanelsRenderHook::HEAD_END,
                 fn (): string => Blade::render(<<<'HTML'
                     <style>
+                        /* 1. Tampilkan Logo + SISFO horizontal di Topbar (tepat di samping tombol <) */
+                        .fi-topbar .fi-logo {
+                            display: inline-flex !important;
+                            flex-direction: row !important;
+                            align-items: center !important;
+                            height: auto !important;
+                            margin-right: 0.75rem !important;
+                        }
+
+                        .fi-topbar .sims-brand-wrap {
+                            display: inline-flex !important;
+                            flex-direction: row !important;
+                            align-items: center !important;
+                            gap: 0.55rem !important;
+                        }
+
+                        .fi-topbar .sims-brand-img {
+                            height: 30px !important;
+                            width: 30px !important;
+                            max-height: 30px !important;
+                            object-fit: contain !important;
+                            border-radius: 0.35rem;
+                        }
+
+                        .fi-topbar .sims-brand-text {
+                            font-size: 1.05rem !important;
+                            font-weight: 800 !important;
+                            line-height: 1 !important;
+                            white-space: nowrap !important;
+                        }
+
+                        /* 2. Sembunyikan logo duplikat di dalam Sidebar agar tidak turun di bawah tombol (<) */
+                        aside.fi-sidebar .fi-logo,
+                        .fi-sidebar-nav-header {
+                            display: none !important;
+                        }
+
                         /* Merapatkan jarak vertikal menu & grup sidebar di Desktop */
                         .fi-sidebar-nav {
                             padding-top: 0.75rem !important;
@@ -111,7 +199,7 @@ class AdminPanelProvider extends PanelProvider
                                 display: flex;
                                 align-items: center;
                                 gap: 0.85rem;
-                                padding-left: 0.35rem;
+                                margin-right: auto;
                             }
                         }
                         .sims-topbar-badge {
@@ -425,46 +513,72 @@ class AdminPanelProvider extends PanelProvider
                 HTML)
             )
             ->renderHook(
-                PanelsRenderHook::TOPBAR_START,
+                PanelsRenderHook::GLOBAL_SEARCH_BEFORE,
                 fn (): string => Blade::render(<<<'HTML'
                     @auth
                     @php
+                        $user = auth()->user();
                         $dapodik = \App\Models\Setting::getGroup('dapodik_config', []);
-                        $schoolName = $dapodik['school_name'] ?? 'SMK Negeri 1 Bukittinggi';
-                        $npsn = $dapodik['npsn'] ?? '10307532';
+                        $schoolProfile = \App\Models\Setting::getGroup('school_profile', []);
+                        $appInfo = \App\Models\Setting::getGroup('app_info', []);
+
+                        $appName    = $appInfo['app_short_name'] ?? config('app.name', 'SIMS SMK');
+                        $appVersion = $appInfo['version'] ?? config('app.version', 'v1.0');
+                        $appTagline = $appInfo['tagline'] ?? 'Sistem Informasi Manajemen Sekolah Terpadu';
+                        $schoolName = $dapodik['school_name'] ?? ($schoolProfile['name'] ?? 'SMK Negeri 1 Bukittinggi');
+                        $npsn       = $dapodik['npsn'] ?? ($schoolProfile['npsn'] ?? '-');
+
+                        $shortcuts = collect([
+                            [
+                                'label' => 'Scan Gerbang',
+                                'url'   => url('/admin/gate-scanner-page'),
+                                'show'  => $user?->hasAnyRole(['admin', 'super_admin', 'piket', 'wakil']),
+                                'icon'  => 'M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 3.75 9.375v-4.5ZM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 0 1-1.125-1.125v-4.5ZM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 13.5 9.375v-4.5Z',
+                            ],
+                            [
+                                'label' => 'Input Pelanggaran',
+                                'url'   => url('/admin/student-violations'),
+                                'show'  => $user?->hasRole('bk') && ! $user?->hasAnyRole(['admin', 'super_admin']),
+                                'icon'  => 'M12 9v3.75m0-10.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.75c0 5.592 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.57-.598-3.75h-.152c-3.196 0-6.1-1.25-8.25-3.286Z',
+                            ],
+                            [
+                                'label' => 'Tentang Aplikasi',
+                                'url'   => url('/admin/about-app-page'),
+                                'show'  => true,
+                                'icon'  => 'm11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z',
+                            ],
+                        ])->filter(fn ($item) => $item['show']);
                     @endphp
                     <div class="sims-topbar-info">
                         <div style="display: flex; align-items: center; gap: 0.65rem;">
                             <span class="sims-topbar-badge">
                                 <span style="width: 7px; height: 7px; border-radius: 9999px; background: #10b981;"></span>
-                                SIMS SMK v1.0
+                                {{ $appName }} {{ $appVersion }}
                             </span>
                             <div style="line-height: 1.2;">
                                 <div class="sims-topbar-school">
                                     {{ $schoolName }}
                                 </div>
                                 <div class="sims-topbar-sub">
-                                    NPSN: {{ $npsn }} • Sistem Informasi Manajemen Sekolah Terpadu
+                                    NPSN: {{ $npsn }} • {{ $appTagline }}
                                 </div>
                             </div>
                         </div>
 
-                        <div class="sims-topbar-divider"></div>
+                        @if($shortcuts->isNotEmpty())
+                            <div class="sims-topbar-divider"></div>
 
-                        <div style="display: flex; align-items: center; gap: 0.45rem;">
-                            <a href="{{ url('/admin/gate-scanner-page') }}" wire:navigate class="sims-topbar-chip">
-                                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 3.75 9.375v-4.5ZM3.75 14.625c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5a1.125 1.125 0 0 1-1.125-1.125v-4.5ZM13.5 4.875c0-.621.504-1.125 1.125-1.125h4.5c.621 0 1.125.504 1.125 1.125v4.5c0 .621-.504 1.125-1.125 1.125h-4.5A1.125 1.125 0 0 1 13.5 9.375v-4.5Z"/>
-                                </svg>
-                                <span>Scan Gerbang</span>
-                            </a>
-                            <a href="{{ url('/admin/about-app-page') }}" wire:navigate class="sims-topbar-chip">
-                                <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z"/>
-                                </svg>
-                                <span>Tentang Aplikasi</span>
-                            </a>
-                        </div>
+                            <div style="display: flex; align-items: center; gap: 0.45rem;">
+                                @foreach($shortcuts as $shortcut)
+                                    <a href="{{ $shortcut['url'] }}" wire:navigate class="sims-topbar-chip">
+                                        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" d="{{ $shortcut['icon'] }}"/>
+                                        </svg>
+                                        <span>{{ $shortcut['label'] }}</span>
+                                    </a>
+                                @endforeach
+                            </div>
+                        @endif
                     </div>
                     @endauth
                 HTML)
@@ -516,24 +630,66 @@ class AdminPanelProvider extends PanelProvider
                 fn (): string => Blade::render(<<<'HTML'
                     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
                     <script>
+                        function translateAuthMessage(msg) {
+                            if (!msg) return 'Email atau kata sandi tidak sesuai. Silakan periksa kembali.';
+                            const lower = String(msg).toLowerCase();
+
+                            if (lower.includes('credentials do not match')) {
+                                return 'Email atau kata sandi tidak sesuai dengan data kami.';
+                            }
+                            if (lower.includes('too many login attempts')) {
+                                return 'Terlalu banyak percobaan login. Silakan tunggu beberapa saat lagi.';
+                            }
+                            if (lower.includes('email field is required')) {
+                                return 'Alamat email wajib diisi.';
+                            }
+                            if (lower.includes('valid email')) {
+                                return 'Format alamat email tidak valid.';
+                            }
+                            if (lower.includes('password field is required')) {
+                                return 'Kata sandi wajib diisi.';
+                            }
+                            return msg;
+                        }
+
+                        function showSimsSwal(payload) {
+                            if (!payload || !payload.title || typeof Swal === 'undefined') return;
+
+                            Swal.fire({
+                                icon: payload.type || 'success',
+                                title: payload.title,
+                                text: payload.text || '',
+                                timer: 2600,
+                                timerProgressBar: true,
+                                showConfirmButton: false,
+                                customClass: {
+                                    popup: 'rounded-2xl'
+                                }
+                            });
+                        }
+
                         document.addEventListener('livewire:init', () => {
                             Livewire.on('swal:alert', (event) => {
                                 const payload = Array.isArray(event) ? event[0] : (event?.detail?.[0] ?? event?.detail ?? event);
-                                if (!payload?.title) return;
+                                setTimeout(() => showSimsSwal(payload), 120);
+                            });
 
-                                setTimeout(() => {
-                                    Swal.fire({
-                                        icon: payload.type || 'success',
-                                        title: payload.title,
-                                        text: payload.text || '',
-                                        timer: 2500,
-                                        timerProgressBar: true,
-                                        showConfirmButton: false,
-                                        customClass: {
-                                            popup: 'rounded-2xl'
-                                        }
-                                    });
-                                }, 120);
+                            // Tangkap gagal login / validasi form di halaman /admin/login dalam Bahasa Indonesia
+                            Livewire.hook('commit', ({ component, succeed }) => {
+                                succeed(() => {
+                                    if (!window.location.pathname.endsWith('/admin/login')) return;
+                                    const errors = component?.snapshot?.memo?.errors || {};
+                                    if (Object.keys(errors).length > 0) {
+                                        const rawMsg = Object.values(errors).flat()[0] || '';
+                                        setTimeout(() => {
+                                            showSimsSwal({
+                                                type: 'error',
+                                                title: 'Gagal Login!',
+                                                text: translateAuthMessage(rawMsg),
+                                            });
+                                        }, 80);
+                                    }
+                                });
                             });
                         });
 
@@ -554,6 +710,19 @@ class AdminPanelProvider extends PanelProvider
                             });
                         });
                     </script>
+
+                    @if (session()->has('sims_auth_swal'))
+                        <script>
+                            (function () {
+                                const authAlert = @json(session('sims_auth_swal'));
+                                if (document.readyState === 'loading') {
+                                    document.addEventListener('DOMContentLoaded', () => showSimsSwal(authAlert));
+                                } else {
+                                    showSimsSwal(authAlert);
+                                }
+                            })();
+                        </script>
+                    @endif
 
                     @auth
                     <nav class="sims-bottom-nav">
